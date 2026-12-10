@@ -49,9 +49,18 @@ jobs:
         run: npm ci
 
       # npm run build = vue-tsc && vite build，类型错误会让本步骤失败。
+      - name: 单元测试
+        working-directory: web
+        run: npm test
+
       - name: 构建（含类型检查）
         working-directory: web
         run: npm run build
+
+      # 依赖漏洞阻断：高危/严重漏洞直接让 CI 失败，避免带着已知漏洞发版。
+      - name: 依赖安全审计
+        working-directory: web
+        run: npm audit --audit-level=high
 
   mcp:
     name: MCP 适配器测试

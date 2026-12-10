@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 	"time"
@@ -65,6 +66,38 @@ func ParseToken(tokenString, secret string) (uint, string, string, uint, error) 
 
 func GenerateAPIKey() string {
 	return "sg_" + uuid.New().String()
+}
+
+// APIKeyHash is the at-rest representation of an API key. Keys are bearer
+// credentials, so the database must not keep the usable value in plaintext.
+func APIKeyHash(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// APIKeyHint identifies a stored key in the UI without revealing enough to
+// use it: the public sg_ prefix plus the first characters of the UUID.
+func APIKeyHint(key string) string {
+	const hintLen = 12
+	if len(key) <= hintLen {
+		return key
+	}
+	return key[:hintLen]
+}
+
+// dummyPasswordHash 用于在账号不存在或已被禁用时仍执行一次同等代价的
+// bcrypt 校验，避免登录接口通过响应时间泄露用户名是否存在。
+var dummyPasswordHash = func() string {
+	hash, err := HashPassword("smallgo-dummy-password-for-timing")
+	if err != nil {
+		panic(err)
+	}
+	return hash
+}()
+
+// VerifyDummyPassword 只消耗与真实校验相同的 CPU 时间，结果永远为 false。
+func VerifyDummyPassword() {
+	_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte("smallgo-invalid-password"))
 }
 
 // HashPassword hashes a password using bcrypt.

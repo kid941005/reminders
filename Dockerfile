@@ -23,16 +23,18 @@ RUN CGO_ENABLED=1 GOOS=linux go build \
 	  -o /out/reminder .
 
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata su-exec
 RUN adduser -D -u 1000 appuser
 WORKDIR /app
 COPY --from=backend-builder /out/reminder ./reminder
 COPY --from=frontend-builder /app/web/dist ./static/dist
-RUN mkdir -p /app/data && chown -R appuser:appuser /app
-USER appuser
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh \
+    && mkdir -p /app/data \
+    && chown -R appuser:appuser /app
 EXPOSE 8906
 VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
   CMD wget -qO- "http://127.0.0.1:${PORT:-8906}/api/version" || exit 1
-ENTRYPOINT ["./reminder"]
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["-data-dir", "/app/data", "-web-dir", "./static/dist", "-device-type", "docker"]

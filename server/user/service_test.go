@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"smallgo/server/auth"
 	"smallgo/server/database"
 
 	"gorm.io/gorm"
@@ -21,6 +22,38 @@ func newUserTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db
+}
+
+func TestAPIKeysAreStoredHashedAndLegacyKeysMigrate(t *testing.T) {
+	db := newUserTestDB(t)
+	legacy := database.User{Username: "legacy", Password: "x", Status: 1, APIKey: "sg_plaintext-key", AuthVersion: 1}
+	if err := db.Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := UpgradeLegacyAPIKeys(db); err != nil {
+		t.Fatalf("upgrade legacy keys: %v", err)
+	}
+	var stored database.User
+	if err := db.First(&stored, legacy.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.APIKey != auth.APIKeyHash("sg_plaintext-key") || stored.APIKeyHint != auth.APIKeyHint("sg_plaintext-key") {
+		t.Fatalf("legacy key not hashed: %+v", stored)
+	}
+
+	raw, err := RegenerateAPIKey(db, legacy.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw == "" {
+		t.Fatal("empty regenerated key")
+	}
+	if err := db.First(&stored, legacy.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.APIKey == raw || stored.APIKey != auth.APIKeyHash(raw) {
+		t.Fatalf("regenerated key stored insecurely: %+v", stored)
+	}
 }
 
 func TestRegisterTrimsUsernameAndRejectsInvalid(t *testing.T) {

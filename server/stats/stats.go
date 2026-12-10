@@ -50,6 +50,15 @@ type Request struct {
 
 const donateEvent = "donate_support"
 
+// 赞赏计数是公开可点的按钮，任意登录用户都可以反复触发。这里做一层很轻的
+// 账号级冷却，既不影响真实点击，也避免被脚本刷成统计噪声。
+const donateCooldown = time.Minute
+
+var (
+	donateMu   sync.Mutex
+	donateLast = map[uint]time.Time{}
+)
+
 // heartbeatInterval is a var (not const) so tests can shorten it without
 // waiting a full hour to exercise the runtime switch.
 var heartbeatInterval = 60 * time.Minute
@@ -256,6 +265,18 @@ func RegisterRoutes(auth *gin.RouterGroup, db *gorm.DB) {
 		if !enabled(db) {
 			response.ErrorForbidden(c, "统计上报已被管理员禁用")
 			return
+		}
+		if uid := c.GetUint("userID"); uid != 0 {
+			now := time.Now()
+			donateMu.Lock()
+			last := donateLast[uid]
+			if !last.IsZero() && now.Sub(last) < donateCooldown {
+				donateMu.Unlock()
+				response.Error(c, http.StatusTooManyRequests, http.StatusTooManyRequests, "操作过于频繁，请稍后再试")
+				return
+			}
+			donateLast[uid] = now
+			donateMu.Unlock()
 		}
 		// 支持金额（元）：可选字段，缺省为 0（不校验支付，仅作金额标注）
 		var payload struct {

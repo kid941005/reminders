@@ -1,7 +1,9 @@
 package user
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -101,12 +103,14 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 			role = "admin"
 		}
 
+		apiKey := auth.GenerateAPIKey()
 		user := database.User{
 			Username:    username,
 			Password:    hashedPassword,
 			Role:        role,
 			Status:      1,
-			APIKey:      auth.GenerateAPIKey(),
+			APIKey:      auth.APIKeyHash(apiKey),
+			APIKeyHint:  auth.APIKeyHint(apiKey),
 			AuthVersion: 1,
 		}
 		if err := tx.Create(&user).Error; err != nil {
@@ -134,12 +138,15 @@ func Register(db *gorm.DB, username string, password string, jwtSecret string) (
 func Login(db *gorm.DB, username string, password string, passwordMd5 string, jwtSecret string) (map[string]interface{}, error) {
 	var user database.User
 	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
+		// 不存在的账号也执行一次 bcrypt，避免响应时间泄露用户名是否存在。
+		auth.VerifyDummyPassword()
 		return nil, fmt.Errorf("用户名或密码错误")
 	}
 
 	if user.Status != 1 {
 		// Generic error — masking disabled accounts as "wrong credentials"
 		// prevents username enumeration via response inspection.
+		auth.VerifyDummyPassword()
 		return nil, fmt.Errorf("用户名或密码错误")
 	}
 
@@ -366,6 +373,8 @@ func ResetPassword(db *gorm.DB, userID uint, newPassword string) error {
 	}
 	result := db.Model(&database.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
 		"password":     hashedPassword,
+		"api_key":      "",
+		"api_key_hint": "",
 		"auth_version": gorm.Expr("auth_version + 1"),
 	})
 	if result.Error != nil {
@@ -383,7 +392,10 @@ func ResetAdminPassword(db *gorm.DB) error {
 		return fmt.Errorf("未找到管理员账号")
 	}
 
-	defaultPassword := "admin123"
+	defaultPassword, err := randomPassword()
+	if err != nil {
+		return err
+	}
 	hashedPassword, err := auth.HashPassword(defaultPassword)
 	if err != nil {
 		return err
@@ -434,17 +446,51 @@ func GetCurrentUser(db *gorm.DB, userID uint) (map[string]interface{}, error) {
 		"id":                     user.ID,
 		"username":               user.Username,
 		"role":                   user.Role,
-		"api_key":                user.APIKey,
+		"api_key_hint":           user.APIKeyHint,
 		"has_security_questions": hasQuestions,
 	}, nil
 }
 
 func RegenerateAPIKey(db *gorm.DB, userID uint) (string, error) {
 	newKey := auth.GenerateAPIKey()
-	if err := db.Model(&database.User{}).Where("id = ?", userID).Update("api_key", newKey).Error; err != nil {
+	if err := db.Model(&database.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
+		"api_key":      auth.APIKeyHash(newKey),
+		"api_key_hint": auth.APIKeyHint(newKey),
+	}).Error; err != nil {
 		return "", err
 	}
 	return newKey, nil
+}
+
+// UpgradeLegacyAPIKeys rewrites API keys created before hashing was introduced.
+// It runs on startup; a failure is logged but never blocks the server, and the
+// authentication middleware still accepts a legacy plaintext key once so users
+// are not locked out by a partial upgrade.
+func UpgradeLegacyAPIKeys(db *gorm.DB) error {
+	var users []database.User
+	if err := db.Where("api_key <> '' AND api_key NOT LIKE 'sha256:%'").Find(&users).Error; err != nil {
+		return err
+	}
+	for _, u := range users {
+		if err := db.Model(&database.User{}).Where("id = ?", u.ID).Updates(map[string]interface{}{
+			"api_key":      auth.APIKeyHash(u.APIKey),
+			"api_key_hint": auth.APIKeyHint(u.APIKey),
+		}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// randomPassword returns a URL-safe random password for the operator-only
+// admin reset flow. It replaces the old hard-coded default, which anyone who
+// read the documentation knew.
+func randomPassword() (string, error) {
+	buf := make([]byte, 18)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
 func getJWTSecret(db *gorm.DB) string {

@@ -94,6 +94,7 @@ host 模式不再做端口映射，容器直接监听宿主机上的 `PORT`（�
 - **首次发布后 GHCR 包默认是私有的**：需要到仓库 → **Packages** → `reminders` → **Package settings** 把可见性改为 **Public**，匿名用户才能直接拉取；私有状态下需先 `docker login ghcr.io`。
 - 若仓库配置了 Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`，打 tag 时会同步推送到 Docker Hub 的 `<命名空间>/reminders`（`0.x.y`、`latest`）。
 - 数据卷必须挂载到容器内 `/app/data`（数据库、上传文件、日志都在这里），删除容器不会丢数据。
+- 官方镜像启动时会先修正 `/app/data` 的属主再降权到容器内 `appuser`，因此 compose 里的 `./data` 由 Docker 自动创建（`root:root`）也能直接使用。`Dockerfile.local` 的离线镜像没有这一步，bind mount 时请先执行 `sudo chown -R 1000:1000 ./data`，或改用命名卷。
 
 > **Release 说明**：GitHub Release 只提供源码与发布说明；部署与升级请使用 `ghcr.io` 镜像。
 
@@ -192,7 +193,8 @@ QWEATHER_API_KEY
 REMINDER_DATA_KEY
 ```
 
-- 未设置 `REMINDER_DATA_KEY` 时，会从安装实例的内部 JWT 密钥派生独立的加密密钥。
+- 未设置 `REMINDER_DATA_KEY` 时，服务会在数据库中自动生成并持久化一把独立的数据加密密钥（`data_key`），不再从 JWT 密钥派生；修改 `jwt_secret` 不会影响历史密文。
+- 新密文带 `v2:<密钥标识>` 信封；首次启动会把旧版本密文自动迁移到新格式。若 `REMINDER_DATA_KEY` 与数据库记录的密钥标识不一致，服务会拒绝启动并提示恢复原值，避免用错误密钥覆盖历史数据。
 - 钉钉群机器人与 Bark 由用户在页面自行填写 Webhook / 设备地址，不需要服务端环境变量。
 
 ### 钉钉个人提醒
@@ -223,7 +225,7 @@ REMINDER_DATA_KEY
 认证方式二选一：
 
 - `Authorization: Bearer <JWT>`：登录后获得，浏览器默认使用；
-- `X-API-Key: <API Key>`：长期凭证，在「个人信息」页查看与重置。
+- `X-API-Key: <API Key>`：长期凭证，在「个人信息」页生成与重置；服务端只保存 SHA-256 摘要，完整 Key 仅在生成时显示一次。
 
 > API Key 等同于账号密码，可调用该账号的全部接口，请妥善保管；重置后旧 Key 立即失效。
 
@@ -298,7 +300,7 @@ docker compose --profile mcp up -d
 | `-log-console` | `false` | 同时把日志输出到终端（环境变量 `LOG_CONSOLE`） |
 | `-device-type` | 空 | 部署形态标识（如 `docker`），仅用于匿名统计 |
 | `-disable-stats` | `true` | 关闭匿名统计；设为 `false`（或 `DISABLE_STATS=0`）才可能上报 |
-| `-reset-admin-password` | — | 将管理员密码重置为 `admin123` 后退出 |
+| `-reset-admin-password` | — | 随机生成新的管理员密码并打印到终端后退出 |
 | `-version` / `-help` | — | 显示版本 / 帮助后退出 |
 
 环境变量优先级高于命令行参数。所有时间语义固定为 `Asia/Shanghai`，不依赖宿主机的 zoneinfo。
@@ -314,7 +316,8 @@ docker compose --profile mcp up -d
 | `SMTP_*`、`SMS_WEBHOOK_*` | 邮件与短信网关 |
 | `FEISHU_*`、`QQ_BOT_*` | 飞书与 QQ 机器人 |
 | `QWEATHER_API_HOST`、`QWEATHER_API_KEY` | 和风天气（也可在管理员设置页填写） |
-| `REMINDER_DATA_KEY` | 可选的数据加密密钥；设置后请妥善备份 |
+| `REMINDER_DATA_KEY` | 可选的数据加密密钥；设置后必须长期保留，留空则使用数据库自动生成的密钥 |
+| `REMINDER_OUTBOUND_ALLOW_HOSTS` | 可选，逗号分隔的主机/IP/CIDR 白名单。默认禁止通知渠道访问本机与内网（防 SSRF）；只有确实要推送到局域网自建 Bark、短信网关时才填写 |
 
 > 通过 Docker Compose 部署时，只有运行参数默认写入 `docker-compose.yml`；通知渠道、Apple 提醒事项/CalDAV、站点设置等请用 Web UI 配置。以二进制直接运行或 `make dev` 时，环境变量仍可用于渠道凭证等集成配置。
 
@@ -444,7 +447,7 @@ make package PACKAGE_TARGET=docker
 管理员在「系统配置」打开 `allow_register` 后，其他用户即可自行注册；也可以由管理员在「用户管理」创建。
 
 **忘记管理员密码怎么办？**
-在服务器上执行 `./reminder -data-dir <数据目录> -reset-admin-password`，会把管理员密码重置为 `admin123` 后退出；随后用该密码登录并立即修改。
+在服务器上执行 `./reminder -data-dir <数据目录> -reset-admin-password`，会随机生成新的管理员密码并打印到终端后退出；用该密码登录后立即修改。
 
 **界面变成实色、没有玻璃效果？**
 v0.24.1 起玻璃效果改为应用内开关，不再跟随系统「透明效果」。请在「偏好设置 → 液态玻璃效果」中开启；如果浏览器不支持 `backdrop-filter` 或设备为触摸模式，会自动使用实色回退。
@@ -466,10 +469,12 @@ GHCR 包首次发布默认私有，请按「快速开始」的说明把包可见
 
 ## 安全与隐私
 
-- 首次登录后立即修改管理员密码，不要使用 `admin123`。
+- 首次登录后立即修改管理员密码；`-reset-admin-password` 现在每次都会生成随机密码，不再使用固定默认值。
 - 通过 HTTPS 反向代理（Nginx / Caddy / Traefik）对外提供服务，不要直接暴露 8906 明文端口。
 - 按需收紧 `CORS_ORIGIN` 与 `RATE_LIMIT`。
-- `REMINDER_DATA_KEY` 一旦设置请妥善备份，丢失后已加密的渠道目标无法解密。
+- 数据加密密钥保护渠道凭据、CalDAV/Apple 密码与 CloudKit 会话。未设置 `REMINDER_DATA_KEY` 时密钥保存在数据库中，请一并备份数据目录；设置了环境变量时不会落库，必须长期保留该值，丢失后已加密内容无法解密。
+- 启动时会校验密文中的密钥标识；更换 `REMINDER_DATA_KEY`、从未设置改为设置、或反过来，都会因标识不一致而拒绝启动，并提示恢复到原来的密钥。
+- 通知渠道的出站请求默认拒绝回环、私网、链路本地与云元数据地址，只允许同主机重定向，防止已登录用户把服务当作 SSRF 跳板；自建局域网渠道需通过 `REMINDER_OUTBOUND_ALLOW_HOSTS` 显式放行。
 - API Key 等同于账号密码，泄露后请立即在「个人信息」页重置。
 - 本发行版默认不向任何服务器上报数据，也不展示赞赏入口；统计默认关闭，代码内不内置上报端点。
 - 如自行接入统计：设置 `STATS_ENDPOINT`，并用 `-disable-stats=false` 或 `DISABLE_STATS=0` 开启。上报内容仅为哈希后的设备标识、操作系统、架构、部署形态与版本号，不含用户名、主机名、提醒内容或 IP 明文。

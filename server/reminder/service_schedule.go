@@ -13,6 +13,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// allDayTimeConfig returns the user's configured local delivery time for
+// all-day reminders, falling back to the registered default when it is absent
+// or malformed. The value is a local wall-clock "HH:MM" in Asia/Shanghai.
 func allDayTimeConfig(tx *gorm.DB, userID uint) string {
 	fallback := "09:00"
 	if def, ok := sysconfig.GetConfigDef("reminder_all_day_time"); ok && strings.TrimSpace(def.Default) != "" {

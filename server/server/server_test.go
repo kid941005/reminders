@@ -130,6 +130,15 @@ func TestHealthAndVersion(t *testing.T) {
 		if decode(t, w)["code"].(float64) != 0 {
 			t.Fatalf("%s: non-zero code", path)
 		}
+		if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "nonce-") {
+			t.Fatalf("%s: missing nonce CSP: %q", path, csp)
+		}
+	}
+
+	// /api/health 是公开接口，不能把数据库或调度任务的错误文本带给匿名调用者。
+	health := doJSON(r, "GET", "/api/health", "", nil)
+	if strings.Contains(health.Body.String(), "last_error") {
+		t.Fatalf("health leaked scheduler errors: %s", health.Body.String())
 	}
 }
 
@@ -254,7 +263,15 @@ func TestCredentialsReflectCurrentUserState(t *testing.T) {
 	bobToken := registerUser(t, r, "bob", "secret123")
 
 	me := doJSON(r, http.MethodGet, "/api/auth/me", bobToken, nil)
-	apiKey := decode(t, me)["data"].(map[string]interface{})["api_key"].(string)
+	meData := decode(t, me)["data"].(map[string]interface{})
+	if _, leaked := meData["api_key"]; leaked {
+		t.Fatalf("me leaked the usable API key: %s", me.Body.String())
+	}
+	keyRec := doJSON(r, http.MethodPost, "/api/auth/apikey", bobToken, nil)
+	apiKey := decode(t, keyRec)["data"].(map[string]interface{})["api_key"].(string)
+	if meData["api_key_hint"] == "" {
+		t.Fatal("me missing api_key_hint")
+	}
 	if err := db.Model(&database.User{}).Where("username = ?", "bob").Update("status", 0).Error; err != nil {
 		t.Fatal(err)
 	}

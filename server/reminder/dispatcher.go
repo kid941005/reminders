@@ -198,9 +198,20 @@ func processJob(db *gorm.DB, candidate DeliveryJob) {
 			}).Error; e != nil {
 				return e
 			}
-			// The send succeeded and the user has not completed the reminder
-			// yet, so queue the next notification for repeat-notify reminders.
-			return scheduleRepeatNotify(tx, item, job)
+			// The send succeeded. Queue the next notification only if the reminder
+			// was not edited, completed or deleted while the provider call was in
+			// flight: those paths already rebuilt or cancelled the pending chain,
+			// and scheduling from the stale snapshot would resurrect a cancelled
+			// occurrence.
+			var current Reminder
+			if e := tx.Select("id", "user_id", "version", "completed_at", "deleted_at", "due_at", "repeat_notify_minutes", "repeat_notify_times").
+				First(&current, job.ReminderID).Error; e != nil {
+				return e
+			}
+			if current.CompletedAt != nil || current.DeletedAt != nil || current.Version != item.Version || current.DueAt == nil || !sameInstant(*current.DueAt, *item.DueAt) {
+				return nil
+			}
+			return scheduleRepeatNotify(tx, current, job)
 		})
 		// 消息已经发出去了。收尾事务失败如果放任不管，任务会停在 processing，
 		// 5 分钟后被重置成 retry 再发一次，用户收到重复提醒。

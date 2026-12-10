@@ -187,6 +187,9 @@ type ReminderDTO struct {
 	Channels       []string          `json:"channels"`
 	ChannelTargets map[string][]uint `json:"channel_targets,omitempty"`
 	ListName       string            `json:"list_name"`
+	// ReadOnly 表示这条提醒来自外部日历单向导入，只能在本地标记完成/恢复，
+	// 不能编辑、删除或稍后提醒。前端据此隐藏操作，后端仍会强制校验。
+	ReadOnly bool `json:"read_only"`
 }
 
 type ListDTO struct {

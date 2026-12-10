@@ -27,6 +27,8 @@ export interface ReminderItem {
   completed_at: string | null
   snoozed_until: string | null
   version: number
+  /** 来自外部日历单向导入：只能完成/恢复，不能编辑、删除或稍后提醒 */
+  read_only?: boolean
   channels: ReminderChannel[]
   channel_targets?: Record<string, number[]>
   repeat_notify_minutes: number

@@ -60,6 +60,8 @@ func TestResolveFeishuOpenIDByEmail(t *testing.T) {
 	}))
 	defer server.Close()
 
+	// httptest 监听 127.0.0.1，默认会被出站策略拦截；测试内显式放行。
+	t.Setenv("REMINDER_OUTBOUND_ALLOW_HOSTS", "127.0.0.1")
 	t.Setenv("FEISHU_APP_ID", "cli_test")
 	t.Setenv("FEISHU_APP_SECRET", "secret")
 	t.Setenv("FEISHU_BASE_URL", server.URL)
@@ -116,6 +118,9 @@ func TestSendDingTalkUsesKeywordCompatibleText(t *testing.T) {
 		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
 	}))
 	defer server.Close()
+
+	// httptest 监听 127.0.0.1，默认会被出站策略拦截；测试内显式放行。
+	t.Setenv("REMINDER_OUTBOUND_ALLOW_HOSTS", "127.0.0.1")
 
 	if _, err := sendDingTalk(context.Background(), nil, server.URL, reminderOutbound(Reminder{Title: "喝水"})); err != nil {
 		t.Fatal(err)

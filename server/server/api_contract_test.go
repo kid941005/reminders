@@ -134,6 +134,9 @@ func TestRuntimeConfigEndpointShape(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "jwt_secret") {
 		t.Fatalf("runtime-config leaked jwt_secret: %s", rec.Body.String())
 	}
+	if strings.Contains(rec.Body.String(), "data_key") {
+		t.Fatalf("runtime-config leaked data_key: %s", rec.Body.String())
+	}
 	var payload struct {
 		Data struct {
 			EnvOnly map[string]interface{} `json:"env_only"`

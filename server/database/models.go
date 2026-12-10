@@ -3,12 +3,14 @@ package database
 import "time"
 
 type User struct {
-	ID          uint   `gorm:"primarykey"`
-	Username    string `gorm:"uniqueIndex;not null"`
-	Password    string `gorm:"not null"`
-	Role        string `gorm:"default:user"`
-	Status      int    `gorm:"default:1"`
+	ID       uint   `gorm:"primarykey"`
+	Username string `gorm:"uniqueIndex;not null"`
+	Password string `gorm:"not null"`
+	Role     string `gorm:"default:user"`
+	Status   int    `gorm:"default:1"`
+	// APIKey stores sha256:<hex>; APIKeyHint keeps the first characters for UI.
 	APIKey      string
+	APIKeyHint  string
 	AuthVersion uint `gorm:"not null;default:1"`
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
@@ -53,6 +55,9 @@ type SecurityQuestion struct {
 	Answer2   string
 	Question3 string
 	Answer3   string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// 账号级防爆破：连续答错达到上限后锁定一段时间，成功验证后清零。
+	FailedAttempts int `gorm:"not null;default:0"`
+	LockedUntil    *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }

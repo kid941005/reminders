@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	"smallgo/server/auth"
@@ -21,6 +22,11 @@ var (
 	// security questions, and wrong answers alike: distinguishing them would
 	// let an unauthenticated caller enumerate usernames.
 	ErrSecurityAnswerMismatch = errors.New("用户名或安全问题答案错误")
+)
+
+const (
+	maxAnswerAttempts = 5
+	answerLockWindow  = 15 * time.Minute
 )
 
 func SetSecurityQuestions(db *gorm.DB, userID uint, q1, a1, q2, a2, q3, a3 string) error {
@@ -99,18 +105,24 @@ func GetSecurityQuestionsByUsername(db *gorm.DB, username string) (map[string]in
 		return nil, err
 	}
 
-	questions["user_id"] = user.ID
 	return questions, nil
 }
 
 func VerifyAnswers(db *gorm.DB, username string, a1, a2, a3 string, a1md5, a2md5, a3md5 string) error {
 	var user database.User
-	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
+	userErr := db.Where("username = ?", username).First(&user).Error
+	var sq database.SecurityQuestion
+	sqErr := db.Where("user_id = ?", user.ID).First(&sq).Error
+	if userErr != nil || sqErr != nil {
+		// 账号不存在或未设置安全问题时，仍执行三次 bcrypt 校验，避免通过
+		// 响应时间判断账号是否存在。
+		burnAnswerChecks()
 		return ErrSecurityAnswerMismatch
 	}
 
-	var sq database.SecurityQuestion
-	if err := db.Where("user_id = ?", user.ID).First(&sq).Error; err != nil {
+	now := time.Now()
+	if sq.LockedUntil != nil && now.Before(*sq.LockedUntil) {
+		burnAnswerChecks()
 		return ErrSecurityAnswerMismatch
 	}
 
@@ -118,7 +130,17 @@ func VerifyAnswers(db *gorm.DB, username string, a1, a2, a3 string, a1md5, a2md5
 	ok2, migrate2 := verifyAnswer(sq.Answer2, a2, a2md5)
 	ok3, migrate3 := verifyAnswer(sq.Answer3, a3, a3md5)
 	if !ok1 || !ok2 || !ok3 {
+		recordAnswerFailure(db, &sq, now)
 		return ErrSecurityAnswerMismatch
+	}
+
+	if sq.FailedAttempts != 0 || sq.LockedUntil != nil {
+		if err := db.Model(&sq).Updates(map[string]interface{}{
+			"failed_attempts": 0,
+			"locked_until":    gorm.Expr("NULL"),
+		}).Error; err != nil {
+			return err
+		}
 	}
 	if migrate1 || migrate2 || migrate3 {
 		hashedA1, err := auth.HashPassword(a1)
@@ -145,14 +167,37 @@ func VerifyAnswers(db *gorm.DB, username string, a1, a2, a3 string, a1md5, a2md5
 	return nil
 }
 
+// burnAnswerChecks 消耗与三次真实答案校验相当的 bcrypt 时间。
+func burnAnswerChecks() {
+	auth.VerifyDummyPassword()
+	auth.VerifyDummyPassword()
+	auth.VerifyDummyPassword()
+}
+
+// recordAnswerFailure 累加失败次数；达到阈值后锁定一段时间并清零计数。
+func recordAnswerFailure(db *gorm.DB, sq *database.SecurityQuestion, now time.Time) {
+	attempts := sq.FailedAttempts + 1
+	updates := map[string]interface{}{"failed_attempts": attempts}
+	if attempts >= maxAnswerAttempts {
+		updates["failed_attempts"] = 0
+		updates["locked_until"] = now.Add(answerLockWindow).UTC()
+	}
+	// 记录失败本身不应把验证结果改变成服务器错误。
+	_ = db.Model(sq).Updates(updates).Error
+}
+
 func verifyAnswer(stored, raw, legacyMD5 string) (bool, bool) {
 	if auth.VerifyPassword(stored, raw) {
 		return true, auth.IsLegacyHash(stored)
 	}
-	sum := sha256.Sum256([]byte(raw))
-	for _, candidate := range []string{hex.EncodeToString(sum[:]), legacyMD5} {
-		if candidate != "" && candidate != raw && auth.VerifyPassword(stored, candidate) {
-			return true, true
+	// 仅历史遗留的旧哈希允许客户端预哈希答案；bcrypt 存储只接受原文，
+	// 避免把 SHA-256/MD5 摘要变成可重放的密码等价物。
+	if auth.IsLegacyHash(stored) {
+		sum := sha256.Sum256([]byte(raw))
+		for _, candidate := range []string{hex.EncodeToString(sum[:]), legacyMD5} {
+			if candidate != "" && candidate != raw && auth.VerifyPassword(stored, candidate) {
+				return true, true
+			}
 		}
 	}
 	return false, false
@@ -178,9 +223,12 @@ func VerifyAndResetPassword(db *gorm.DB, username string, a1, a2, a3 string, a1m
 	if err != nil {
 		return err
 	}
+	// 清空 API Key：密码重置后旧密钥必须立即失效，用户需重新生成。
 	return db.Model(&user).Updates(map[string]interface{}{
 		"password":     hashedPassword,
 		"auth_version": gorm.Expr("auth_version + 1"),
+		"api_key":      "",
+		"api_key_hint": "",
 	}).Error
 }
 

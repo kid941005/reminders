@@ -170,7 +170,7 @@ func writeServiceError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		response.Error(c, http.StatusNotFound, response.CodeNotFound, "提醒或清单不存在")
-	case errors.Is(err, errVersionConflict):
+	case errors.Is(err, errVersionConflict), errors.Is(err, errReadOnlyReminder):
 		response.Error(c, http.StatusConflict, 409, err.Error())
 	default:
 		response.ErrorBadRequest(c, err.Error())

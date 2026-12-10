@@ -51,6 +51,16 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 		}
 	}
 
+	// 版本号是升级记录的唯一键：两个升级共用同一个 Version 会让后一个
+	// 永远不会执行。这里在启动时显式拒绝，避免静默漏迁移。
+	seenVersion := make(map[string]string, len(upgrades))
+	for _, u := range upgrades {
+		if prev, ok := seenVersion[u.Version]; ok {
+			return fmt.Errorf("duplicate upgrade version %q (%q and %q); each migration needs a unique version", u.Version, prev, u.Name)
+		}
+		seenVersion[u.Version] = u.Name
+	}
+
 	pending := make([]Upgrade, 0, len(upgrades))
 	for _, u := range upgrades {
 		if !applied[u.Version] && compareVersions(u.Version, appVersion) <= 0 {
@@ -71,7 +81,7 @@ func RunUpgrades(db *gorm.DB, appVersion string, upgrades []Upgrade) error {
 }
 
 func applyUpgrade(db *gorm.DB, u Upgrade) error {
-	rec := UpgradeRecord{Version: u.Version, Name: u.Name, UpgradedAt: time.Now()}
+	rec := UpgradeRecord{Version: u.Version, Name: u.Name, UpgradedAt: time.Now().UTC()}
 	if u.NoTx {
 		if err := u.Upgrade(db); err != nil {
 			return err

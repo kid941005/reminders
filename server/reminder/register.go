@@ -5,6 +5,7 @@ import (
 
 	"smallgo/server/apps"
 	"smallgo/server/database"
+	"smallgo/server/logger"
 	"smallgo/server/scheduler"
 	"smallgo/server/sysconfig"
 
@@ -123,6 +124,16 @@ func init() {
 		Default: "09:00", Group: "notification", Label: "全天提醒时间",
 		Description: "只有日期的提醒在当天何时通知",
 	})
+	sysconfig.RegisterConfig(sysconfig.ConfigDef{
+		Key: "data_key", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeString,
+		Internal: true, Group: "internal", Label: "数据加密密钥",
+		Description: "自动生成并用于加密渠道凭据（不通过任何 API 暴露）",
+	})
+	sysconfig.RegisterConfig(sysconfig.ConfigDef{
+		Key: "data_key_id", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeString,
+		Internal: true, Group: "internal", Label: "数据加密密钥标识",
+		Description: "用于在启动时检测密钥与历史密文是否匹配",
+	})
 
 	// 删除账号时一并清理本应用的数据（框架不知道这些表）。
 	apps.RegisterUserDataCleanup(purgeUserData)
@@ -139,7 +150,9 @@ func init() {
 		SetupAdmin: setupAdminRoutes,
 		Migrate: func(db *gorm.DB) error {
 			appDB = db
-			return nil
+			// 在调度器启动前完成密钥校验与历史密文升级，避免第一轮任务
+			// 读到尚未迁移的旧密文。
+			return InitializeEncryption(db)
 		},
 	})
 
@@ -187,6 +200,18 @@ func init() {
 		Run: func() {
 			if appDB != nil {
 				ensureQQGateway(appDB)
+			}
+		},
+	})
+	scheduler.Register(scheduler.Job{
+		// 投递记录与已读通知不需要永久保留；每天清理一次过期数据，
+		// 避免长期运行后 delivery_jobs/attempts/notifications 无限增长。
+		Name: "reminder-retention", Interval: 24 * time.Hour,
+		Run: func() {
+			if appDB != nil {
+				if _, _, _, err := pruneDeliveryHistory(appDB, time.Now().UTC()); err != nil {
+					logger.Warn("reminder: prune delivery history: %v", err)
+				}
 			}
 		},
 	})

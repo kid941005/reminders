@@ -416,7 +416,7 @@ func saveAppleCloudKitLink(db *gorm.DB, item Reminder, recordName, listID, chang
 			"remote_url":     recordName,
 			"e_tag":          changeTag,
 			"collection_url": listID,
-			"updated_at":     time.Now(),
+			"updated_at":     time.Now().UTC(),
 		}),
 	}).Create(&link).Error
 }

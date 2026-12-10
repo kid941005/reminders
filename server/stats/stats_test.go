@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -263,6 +264,59 @@ func TestDonateSupport(t *testing.T) {
 		r.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/donate/support", nil))
 		if resp.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500 on upstream failure", resp.Code)
+		}
+	})
+
+	t.Run("per-user cooldown", func(t *testing.T) {
+		db := setupDB(t)
+		// 只验证冷却逻辑，不依赖真实网络：直接替换注入点。
+		t.Setenv("STATS_ENDPOINT", "http://stats.invalid")
+		oldPost := postJSON
+		postJSON = func(string, string, io.Reader) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+		}
+		defer func() { postJSON = oldPost }()
+		Init("testapp", "v1.0.0", "", t.TempDir())
+
+		// 每个请求通过 X-Test-User 指定调用者，模拟已登录中间件写入 userID。
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			if raw := c.GetHeader("X-Test-User"); raw != "" {
+				uid, _ := strconv.ParseUint(raw, 10, 64)
+				c.Set("userID", uint(uid))
+			}
+			c.Next()
+		})
+		RegisterRoutes(r.Group("/api"), db)
+
+		donateMu.Lock()
+		donateLast = map[uint]time.Time{}
+		donateMu.Unlock()
+
+		call := func(uid string) int {
+			req := httptest.NewRequest(http.MethodPost, "/api/donate/support", nil)
+			req.Header.Set("X-Test-User", uid)
+			resp := httptest.NewRecorder()
+			r.ServeHTTP(resp, req)
+			return resp.Code
+		}
+
+		if code := call("7"); code != http.StatusOK {
+			t.Fatalf("first call = %d, want 200", code)
+		}
+		if code := call("7"); code != http.StatusTooManyRequests {
+			t.Fatalf("immediate repeat = %d, want 429", code)
+		}
+		if code := call("8"); code != http.StatusOK {
+			t.Fatalf("other user = %d, want 200", code)
+		}
+
+		// 冷却窗口过后应可再次点击。
+		donateMu.Lock()
+		donateLast[7] = time.Now().Add(-2 * donateCooldown)
+		donateMu.Unlock()
+		if code := call("7"); code != http.StatusOK {
+			t.Fatalf("after cooldown = %d, want 200", code)
 		}
 	})
 

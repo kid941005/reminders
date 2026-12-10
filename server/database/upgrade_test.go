@@ -1,6 +1,7 @@
 package database
 
 import (
+	"strings"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -87,6 +88,21 @@ func TestRunUpgradesAppliesPendingAndSkipsApplied(t *testing.T) {
 	}
 	if rec.Name != "add_x" {
 		t.Fatalf("name not persisted, got %q", rec.Name)
+	}
+}
+
+func TestRunUpgradesRejectsDuplicateVersion(t *testing.T) {
+	db := freshDB(t)
+	upgrades := []Upgrade{
+		{Version: "0.3.0", Name: "first", Upgrade: func(db *gorm.DB) error { return nil }},
+		{Version: "0.3.0", Name: "second", Upgrade: func(db *gorm.DB) error { return nil }},
+	}
+	err := RunUpgrades(db, "1.0.0", upgrades)
+	if err == nil {
+		t.Fatalf("expected duplicate version error, got nil")
+	}
+	if !strings.Contains(err.Error(), "duplicate upgrade version") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

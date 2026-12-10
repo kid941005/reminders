@@ -9,6 +9,9 @@ import (
 	// 返回 500，装上 tzdata 后恢复 200）。嵌入后与宿主机是否带时区库无关。
 	_ "time/tzdata"
 
+	"fmt"
+	"os"
+
 	"smallgo/server/config"
 	"smallgo/server/server"
 
@@ -22,6 +25,9 @@ func main() {
 	// makes provider credentials available locally without changing production
 	// environment-variable precedence.
 	config.LoadDotEnv(".env", "server/.env")
-	config.Parse()
+	if _, err := config.Parse(); err != nil {
+		fmt.Printf("Failed to prepare data directory: %v\n", err)
+		os.Exit(1)
+	}
 	server.Start()
 }

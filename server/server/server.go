@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -103,6 +104,12 @@ func Start() {
 	if err := database.AutoMigrate(db); err != nil {
 		fmt.Printf("Failed to migrate database: %v\n", err)
 		os.Exit(1)
+	}
+
+	// API Key 历史上是明文存储；升级时统一改存 sha256 摘要。失败不阻断
+	// 启动：认证中间件仍接受一次旧明文 Key 并就地迁移。
+	if err := user.UpgradeLegacyAPIKeys(db); err != nil {
+		logger.Warn("迁移历史 API Key 失败: %v", err)
 	}
 
 	if err := database.RunUpgrades(db, version.Version, database.Upgrades); err != nil {
@@ -247,7 +254,10 @@ func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
+		// 上传上限 20MiB（upload.MaxUploadSize），15s 的读超时会在慢速上行
+		// 时把合法上传掐断；5 分钟足够 20MiB 在 ~0.6Mbps 下传完，同时仍能
+		// 回收彻底卡死的连接。体积由 MaxBytesReader 单独限制。
+		ReadTimeout: 5 * time.Minute,
 		// Reminder's SSE connections must stay open indefinitely.
 		WriteTimeout: 0,
 		IdleTimeout:  60 * time.Second,
@@ -269,6 +279,7 @@ func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
 	}); err != nil {
 		logger.Warn("set trusted proxies: %v", err)
 	}
+	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Logger())
 	r.Use(gin.Recovery())
@@ -299,6 +310,11 @@ func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
 			c.Status(http.StatusNotFound)
 			return
 		}
+		// CSP 用每请求 nonce 放行 index.html 的内联启动脚本（首屏主题、
+		// 光影效果），不引入 'unsafe-inline'。
+		if nonce := middleware.CSPNonce(c); nonce != "" {
+			data = []byte(strings.ReplaceAll(string(data), "<script", `<script nonce="`+nonce+`"`))
+		}
 		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 	}
 	if cfg.WebDir != "" {
@@ -313,20 +329,35 @@ func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
 	// Liveness/readiness probe for Docker, NAS health checks, uptime monitors.
 	// The database ping decides ok/degraded; counters and job snapshots are
 	// informational so a single slow dependency does not flap the probe.
+	//
+	// 这是公开接口：只输出状态与耗时，绝不回显数据库/scheduler 的错误文本
+	// （可能包含路径、SQL、DSN 等内部信息），排障看服务端日志。
 	api.GET("/health", func(c *gin.Context) {
 		dbHealth := database.HealthCheck(db)
 		status := "ok"
 		if !dbHealth.OK {
 			status = "degraded"
 		}
+		schedulerStatus := make([]gin.H, 0)
+		for _, job := range scheduler.Snapshot() {
+			schedulerStatus = append(schedulerStatus, gin.H{
+				"name":          job.Name,
+				"runs":          job.Runs,
+				"last_run":      job.LastRun,
+				"last_duration": job.LastDuration,
+			})
+		}
 		response.Success(c, gin.H{
-			"status":    status,
-			"version":   version.Version,
-			"time":      time.Now().Format(time.RFC3339),
-			"uptime_s":  observability.UptimeSeconds(),
-			"database":  dbHealth,
+			"status":   status,
+			"version":  version.Version,
+			"time":     time.Now().Format(time.RFC3339),
+			"uptime_s": observability.UptimeSeconds(),
+			"database": gin.H{
+				"ok":         dbHealth.OK,
+				"latency_ms": dbHealth.LatencyMS,
+			},
 			"metrics":   observability.Snapshot(),
-			"scheduler": scheduler.Snapshot(),
+			"scheduler": schedulerStatus,
 		})
 	})
 
@@ -365,9 +396,9 @@ func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
 	adminGroup.GET("/runtime-config", func(c *gin.Context) {
 		systemKeys := make([]string, 0)
 		for _, def := range sysconfig.ListConfigs(sysconfig.ScopeSystem) {
-			// jwt_secret is managed internally and must never be surfaced, not
-			// even as a key name in a read-only report.
-			if def.Key == "jwt_secret" {
+			// 内部密钥（jwt_secret/data_key 等）绝不能出现在任何报告里，
+			// 即使只是键名。
+			if def.Internal {
 				continue
 			}
 			systemKeys = append(systemKeys, def.Key)

@@ -21,6 +21,7 @@ services:
       - "${PORT:-8906}:${PORT:-8906}"
     volumes:
       # 数据库、上传文件、日志和配置均持久化到此目录。
+      # 官方镜像启动时会自动修正该目录属主；离线 Dockerfile.local 镜像需先 chown 1000:1000。
       - ./data:/app/data
     command: ["-web-dir", "./static/dist"]
     restart: unless-stopped

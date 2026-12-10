@@ -154,6 +154,7 @@
             <span v-if="item.priority" class="priority-mark" :class="`priority-${item.priority}`">{{ '!'.repeat(item.priority) }}</span>
             <span v-if="item.repeat_rule !== 'none'" class="tiny-badge">{{ item.calendar === 'lunar' ? `农历${ruleLabel(item.repeat_rule)}` : ruleLabel(item.repeat_rule) }}</span>
             <span v-if="item.repeat_notify_minutes" class="tiny-badge">过期提醒</span>
+            <span v-if="item.read_only" class="tiny-badge">只读</span>
           </div>
           <p v-if="item.notes" class="mt-0.5 truncate text-xs text-muted-foreground sm:mt-1">{{ item.notes }}</p>
           <div class="mt-1 flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground sm:mt-2">
@@ -168,10 +169,10 @@
           </div>
         </button>
         <div class="row-actions">
-          <button v-if="!item.completed_at && item.due_at" class="row-action" title="稍后提醒" @click="snooze(item, 10)">
+          <button v-if="!item.read_only && !item.completed_at && item.due_at" class="row-action" title="稍后提醒" @click="snooze(item, 10)">
             <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor"><path d="M12 8v4l3 2M5 3l-2 3m16-3 2 3M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z" stroke-width="1.8" stroke-linecap="round"/></svg>
           </button>
-          <button class="row-action hover:!text-rose-500" title="删除" @click="removeItem(item)">
+          <button v-if="!item.read_only" class="row-action hover:!text-rose-500" title="删除" @click="removeItem(item)">
             <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor"><path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
@@ -796,6 +797,10 @@ watch(() => editing.repeat_rule, rule => {
 })
 
 function editItem(item: ReminderItem) {
+  if (item.read_only) {
+    showToast('该提醒来自外部日历，只能标记完成或恢复')
+    return
+  }
   Object.assign(editing, {
     id: item.id, title: item.title, notes: item.notes, list_id: item.list_id,
     priority: item.priority, due_at: item.due_at, all_day: item.all_day,
@@ -840,6 +845,10 @@ const removeTarget = ref<ReminderItem | null>(null)
 const removeLoading = ref(false)
 
 function removeItem(item: ReminderItem) {
+  if (item.read_only) {
+    showToast('该提醒来自外部日历，不能删除')
+    return
+  }
   removeTarget.value = item
   removeVisible.value = true
 }
@@ -860,6 +869,10 @@ async function confirmRemove() {
   } finally { removeLoading.value = false }
 }
 async function snooze(item: ReminderItem, minutes: number) {
+  if (item.read_only) {
+    showToast('该提醒来自外部日历，不能稍后提醒')
+    return
+  }
   const until = new Date(Date.now() + minutes * 60_000)
   try {
     await snoozeReminder(item.id, until.toISOString())

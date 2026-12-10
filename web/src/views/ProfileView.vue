@@ -57,10 +57,14 @@
           <h2 class="type-h3 text-foreground">API Key</h2>
         </div>
         <div class="space-y-3 sm:space-y-4">
-          <p class="type-body-sm text-muted-foreground">用于以编程方式访问接口，请妥善保管，泄露后请立即重新生成。</p>
+          <p class="type-body-sm text-muted-foreground">用于以编程方式访问接口，请妥善保管，泄露后请立即重新生成。完整 Key 只在生成时显示一次。</p>
           <div v-if="apiKey" class="flex items-center gap-2">
             <code class="flex-1 px-3 py-2 rounded-xl bg-muted border border-border text-sm sm:text-sm text-foreground font-mono break-all">{{ apiKey }}</code>
             <button @click="copyApiKey" class="btn-ghost !px-3 !py-2 shrink-0">复制</button>
+          </div>
+          <div v-else-if="apiKeyHint" class="flex items-center gap-2 px-3 py-2 rounded-xl bg-muted border border-border">
+            <code class="text-sm text-foreground font-mono">{{ apiKeyHint }}…</code>
+            <span class="text-xs text-muted-foreground">已配置，重新生成可获取新的完整 Key</span>
           </div>
           <p v-if="apiKeyMsg" :class="apiKeySuccess ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'" class="text-sm">{{ apiKeyMsg }}</p>
           <button @click="handleRegenerateApiKey" :disabled="apiKeyLoading" class="btn-brand">{{ apiKeyLoading ? '生成中...' : '重新生成 API Key' }}</button>
@@ -182,6 +186,7 @@ const secSuccess = ref(false)
 const secLoadError = ref('')
 
 const apiKey = ref('')
+const apiKeyHint = ref('')
 const apiKeyLoading = ref(false)
 const apiKeyMsg = ref('')
 const apiKeySuccess = ref(false)
@@ -192,7 +197,7 @@ onMounted(async () => {
   try {
     const me = await getCurrentUser()
     if (me.data?.code === 0) {
-      apiKey.value = me.data.data?.api_key || ''
+      apiKeyHint.value = me.data.data?.api_key_hint || ''
     }
   } catch {
     // 读不到就只显示「重新生成」，不影响其它功能。
@@ -277,6 +282,7 @@ async function handleRegenerateApiKey() {
     const res = await regenerateAPIKey()
     if (res.data?.code === 0) {
       apiKey.value = res.data.data?.api_key || ''
+      apiKeyHint.value = apiKey.value.slice(0, 12)
       apiKeyMsg.value = 'API Key 已重新生成'
       apiKeySuccess.value = true
     } else {

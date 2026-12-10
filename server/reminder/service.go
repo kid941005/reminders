@@ -245,6 +245,9 @@ func updateReminder(db *gorm.DB, userID, reminderID uint, in SaveReminderInput) 
 		if err := q.First(&existing).Error; err != nil {
 			return err
 		}
+		if isReadOnlyReminder(existing) {
+			return errReadOnlyReminder
+		}
 		if in.Version > 0 && existing.Version != in.Version {
 			return errVersionConflict
 		}
@@ -409,9 +412,14 @@ func rebuildJobs(tx *gorm.DB, reminder Reminder, channels []string) error {
 	return nil
 }
 
-// allDayTimeConfig returns the user's configured local delivery time for
-// all-day reminders, falling back to the registered default when it is absent
-// or malformed. The value is a local wall-clock "HH:MM" in Asia/Shanghai.
+// isReadOnlyReminder 判断提醒是否来自外部日历单向导入。目前只有钉钉日程
+// 会写入 ExternalSource；Apple 推送是反方向，不受影响。
+func isReadOnlyReminder(item Reminder) bool {
+	return strings.TrimSpace(item.ExternalSource) != ""
+}
+
+var errReadOnlyReminder = errors.New("该提醒由外部日历同步而来，只能标记完成或恢复，不能编辑、删除或稍后提醒")
+
 func getReminder(db *gorm.DB, userID, reminderID uint) (ReminderDTO, error) {
 	var item Reminder
 	if err := db.Where("id = ? AND user_id = ? AND deleted_at IS NULL", reminderID, userID).First(&item).Error; err != nil {
@@ -423,7 +431,7 @@ func getReminder(db *gorm.DB, userID, reminderID uint) (ReminderDTO, error) {
 	}
 	var list List
 	_ = db.Where("id = ? AND user_id = ?", item.ListID, userID).First(&list).Error
-	dto := ReminderDTO{Reminder: item, ListName: list.Name}
+	dto := ReminderDTO{Reminder: item, ListName: list.Name, ReadOnly: isReadOnlyReminder(item)}
 	for _, ch := range channels {
 		dto.Channels = append(dto.Channels, ch.Channel)
 		if ch.Channel == ChannelEmail {
@@ -535,6 +543,7 @@ func hydrateReminders(db *gorm.DB, userID uint, rows []Reminder) ([]ReminderDTO,
 			Channels:       channelsByReminder[row.ID],
 			ChannelTargets: targetsByReminder[row.ID],
 			ListName:       listNames[row.ListID],
+			ReadOnly:       isReadOnlyReminder(row),
 		})
 	}
 	return result, nil
@@ -596,10 +605,13 @@ func deleteReminder(db *gorm.DB, userID, reminderID uint) error {
 		if err := tx.Where("id = ? AND user_id = ? AND deleted_at IS NULL", reminderID, userID).First(&item).Error; err != nil {
 			return err
 		}
+		if isReadOnlyReminder(item) {
+			return errReadOnlyReminder
+		}
 		if err := tx.Model(&DeliveryJob{}).Where("reminder_id = ? AND user_id = ? AND status IN ?", reminderID, userID, []string{"pending", "retry"}).Update("status", "cancelled").Error; err != nil {
 			return err
 		}
-		now := time.Now()
+		now := time.Now().UTC()
 		if err := retireDueNotifications(tx, userID, reminderID, now); err != nil {
 			return err
 		}
@@ -692,7 +704,7 @@ func restoreReminder(db *gorm.DB, userID, reminderID uint) (ReminderDTO, error) 
 }
 
 func snoozeReminder(db *gorm.DB, userID, reminderID uint, until time.Time) (ReminderDTO, error) {
-	if !until.After(time.Now()) {
+	if !until.After(time.Now().UTC()) {
 		return ReminderDTO{}, errors.New("稍后提醒时间必须晚于当前时间")
 	}
 	until = until.UTC()
@@ -700,6 +712,9 @@ func snoozeReminder(db *gorm.DB, userID, reminderID uint, until time.Time) (Remi
 		var item Reminder
 		if err := tx.Where("id = ? AND user_id = ? AND completed_at IS NULL AND deleted_at IS NULL", reminderID, userID).First(&item).Error; err != nil {
 			return err
+		}
+		if isReadOnlyReminder(item) {
+			return errReadOnlyReminder
 		}
 		item.SnoozedUntil = &until
 		item.Version++
@@ -714,7 +729,7 @@ func snoozeReminder(db *gorm.DB, userID, reminderID uint, until time.Time) (Remi
 		for _, row := range channelRows {
 			channels = append(channels, row.Channel)
 		}
-		if err := retireDueNotifications(tx, userID, reminderID, time.Now()); err != nil {
+		if err := retireDueNotifications(tx, userID, reminderID, time.Now().UTC()); err != nil {
 			return err
 		}
 		if err := enqueueAppleSync(tx, userID, item.ID, appleReminderActionUpsert); err != nil {

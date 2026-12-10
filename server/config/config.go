@@ -35,7 +35,12 @@ type Config struct {
 
 var C Config
 
-func Parse() Config {
+// Parse 解析启动参数与环境变量，并在返回前准备好数据目录。
+//
+// 目录创建失败会直接返回错误而不是被忽略：容器里常见的情况是数据卷由
+// root 创建、进程却以非 root 用户运行，若继续启动，后续初始化只会在
+// 建日志/建数据库时抛出更难定位的错误，表现为容器反复重启。
+func Parse() (Config, error) {
 	flag.IntVar(&C.Port, "port", 8906, "服务监听端口（环境变量 PORT）")
 	flag.StringVar(&C.DataDir, "data-dir", "./data", "数据目录：数据库、上传文件、日志（环境变量 DATA_DIR）")
 	flag.StringVar(&C.WebDir, "web-dir", "./", "前端静态文件目录")
@@ -44,7 +49,7 @@ func Parse() Config {
 	flag.BoolVar(&C.ShowVersion, "version", false, "显示版本信息后退出")
 	flag.BoolVar(&C.ShowHelp, "help", false, "显示帮助信息")
 	flag.BoolVar(&C.ShowHelp, "h", false, "显示帮助信息")
-	flag.BoolVar(&C.ResetAdminPassword, "reset-admin-password", false, "将管理员密码重置为 admin123 后退出")
+	flag.BoolVar(&C.ResetAdminPassword, "reset-admin-password", false, "随机生成新的管理员密码并打印到终端后退出")
 	flag.IntVar(&C.RateLimit, "rate-limit", 20, "公开接口每分钟最大请求数，0 表示不限（环境变量 RATE_LIMIT）")
 	flag.StringVar(&C.CORSOrigin, "cors-origin", "*", "允许的 CORS 来源，* 表示全部（环境变量 CORS_ORIGIN）")
 	flag.IntVar(&C.LogRetentionDays, "log-retention-days", 30, "日志文件保留天数，0 表示永久保留（环境变量 LOG_RETENTION_DAYS）")
@@ -61,7 +66,7 @@ func Parse() Config {
 		C.ShowHelp = true
 	}
 	if C.ShowHelp || C.ShowVersion {
-		return C
+		return C, nil
 	}
 
 	if v := os.Getenv("PORT"); v != "" {
@@ -112,17 +117,45 @@ func Parse() Config {
 	if C.DBPath == "" {
 		C.DBPath = filepath.Join(C.DataDir, "db", "reminder.db")
 	}
-	if C.LogDir == "" {
-		C.LogDir = filepath.Join(C.DataDir, "logs")
+	C.LogDir = filepath.Join(C.DataDir, "logs")
+
+	if err := EnsureDataDirs(C.DataDir, C.UploadDir); err != nil {
+		return C, err
 	}
 
-	os.MkdirAll(C.DataDir, 0755)
-	os.MkdirAll(filepath.Join(C.DataDir, "db"), 0755)
-	os.MkdirAll(filepath.Join(C.DataDir, "logs"), 0755)
-	os.MkdirAll(filepath.Join(C.DataDir, "uploads"), 0755)
-	os.MkdirAll(C.UploadDir, 0755)
+	return C, nil
+}
 
-	return C
+// EnsureDataDirs 创建数据目录及固定子目录，并验证数据目录确实可写。
+// 只创建不探测时，root 所有、权限 0755 的旧数据卷会“创建成功”，直到
+// 写日志或打开 SQLite 才失败；这里用一个临时文件尽早暴露权限问题。
+func EnsureDataDirs(dataDir, uploadDir string) error {
+	dirs := []string{
+		dataDir,
+		filepath.Join(dataDir, "db"),
+		filepath.Join(dataDir, "logs"),
+		filepath.Join(dataDir, "uploads"),
+		uploadDir,
+	}
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("创建数据目录 %s 失败: %w", dir, err)
+		}
+	}
+
+	probe, err := os.CreateTemp(dataDir, ".write-check-*")
+	if err != nil {
+		return fmt.Errorf("数据目录 %s 不可写: %w", dataDir, err)
+	}
+	name := probe.Name()
+	probe.Close()
+	if err := os.Remove(name); err != nil {
+		return fmt.Errorf("数据目录 %s 清理写入测试文件失败: %w", dataDir, err)
+	}
+	return nil
 }
 
 // PrintHelp prints a user-facing guide to the startup parameters. It is wired
@@ -160,7 +193,7 @@ func PrintHelp() {
         禁用匿名使用统计上报（本发行版默认 true；可用 -disable-stats=false
         或 DISABLE_STATS=0 开启，且仍需配置 STATS_ENDPOINT）
   -reset-admin-password
-        将管理员密码重置为 admin123 后退出
+        随机生成新的管理员密码并打印到终端后退出
   -version
         显示版本信息后退出
   -help, -h

@@ -395,6 +395,9 @@ func applySyncEvents(tx *gorm.DB, cfg CalendarSync, events []ICalEvent, from, to
 			// 之前被清理过的条目必须复活：只更新字段而不清 deleted_at，这条记录
 			// 就永远回不来了（某次同步只拿到部分数据时确实发生过）。
 			existing.DeletedAt = nil
+			// 导入条目始终归属专用同步清单：清单被删除重建、或用户改动
+			// 配置后，旧行不能被留在别的清单里「隐身」。
+			existing.ListID = cfg.ListID
 			existing.Title = title
 			existing.Notes = notes
 			existing.DueAt = &due

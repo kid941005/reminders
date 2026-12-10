@@ -2,26 +2,20 @@ package reminder
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/mail"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"smallgo/server/response"
-	"smallgo/server/sysconfig"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -110,14 +104,24 @@ func handleSaveProvider(db *gorm.DB) gin.HandlerFunc {
 				return
 			}
 		case ChannelSMS:
-			webhook, err := url.ParseRequestURI(values["webhook_url"])
-			valid = err == nil && (webhook.Scheme == "https" || webhook.Scheme == "http") && webhook.Host != ""
+			if err := validateOutboundEndpointURL(values["webhook_url"]); err != nil {
+				response.ErrorBadRequest(c, "短信 Webhook "+err.Error())
+				return
+			}
+			webhook, err := url.Parse(values["webhook_url"])
+			valid = err == nil && webhook.Host != ""
 			if !valid {
 				response.ErrorBadRequest(c, "短信 Webhook 应填写有效的 http 或 https 地址")
 				return
 			}
 		case ChannelQQ:
 			valid = values["app_id"] != "" && values["app_secret"] != ""
+			if base := values["api_base"]; base != "" {
+				if err := validateOutboundEndpointURL(base); err != nil {
+					response.ErrorBadRequest(c, "消息 API 地址"+err.Error())
+					return
+				}
+			}
 			if link := values["bot_link"]; link != "" {
 				parsed, err := url.ParseRequestURI(link)
 				if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
@@ -224,7 +228,7 @@ func handleBindChannel(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "加密绑定信息失败")
 			return
 		}
-		now := time.Now()
+		now := time.Now().UTC()
 		binding := ChannelBinding{
 			UserID: currentUserID(c), Channel: channel, Target: encrypted,
 			TargetMasked: maskTarget(channel, target), Status: "active", VerifiedAt: &now,
@@ -343,7 +347,7 @@ func handleTestChannel(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, err.Error())
 			return
 		}
-		now := time.Now()
+		now := time.Now().UTC()
 		_ = db.Model(&ChannelBinding{}).Where("user_id = ? AND channel = ?", userID, channel).Updates(map[string]interface{}{
 			"last_tested_at": &now, "last_error_code": "",
 		}).Error
@@ -363,7 +367,7 @@ func handleCreateQQBindCode(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "生成绑定码失败")
 			return
 		}
-		row := QQBindCode{UserID: currentUserID(c), Code: code, ExpiresAt: time.Now().Add(10 * time.Minute)}
+		row := QQBindCode{UserID: currentUserID(c), Code: code, ExpiresAt: time.Now().UTC().Add(10 * time.Minute)}
 		if err := db.Create(&row).Error; err != nil {
 			response.ErrorInternal(c, "保存绑定码失败")
 			return
@@ -569,71 +573,11 @@ func normalizeBarkURL(raw string) (string, error) {
 	if path == "" || len(path) > 200 {
 		return "", errors.New("Bark 地址里缺少设备 Key")
 	}
-	return endpoint.Scheme + "://" + endpoint.Host + "/" + path, nil
-}
-
-func encryptionKey(db *gorm.DB) ([]byte, error) {
-	if raw := os.Getenv("REMINDER_DATA_KEY"); raw != "" {
-		sum := sha256.Sum256([]byte(raw))
-		return sum[:], nil
-	}
-	secret, err := sysconfig.GetConfig(db, "jwt_secret", 0)
-	if err != nil || secret == "" {
-		return nil, errors.New("missing encryption key")
-	}
-	sum := sha256.Sum256([]byte("reminder-channel:" + secret))
-	return sum[:], nil
-}
-
-func encryptTarget(db *gorm.DB, plain string) (string, error) {
-	key, err := encryptionKey(db)
-	if err != nil {
+	normalized := endpoint.Scheme + "://" + endpoint.Host + "/" + path
+	if err := validateOutboundEndpointURL(normalized); err != nil {
 		return "", err
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-	sealed := gcm.Seal(nonce, nonce, []byte(plain), nil)
-	return base64.RawStdEncoding.EncodeToString(sealed), nil
-}
-
-func decryptTarget(db *gorm.DB, encoded string) (string, error) {
-	key, err := encryptionKey(db)
-	if err != nil {
-		return "", err
-	}
-	raw, err := base64.RawStdEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	if len(raw) < gcm.NonceSize() {
-		return "", errors.New("invalid encrypted target")
-	}
-	return stringValue(gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil))
-}
-
-func stringValue(value []byte, err error) (string, error) {
-	if err != nil {
-		return "", err
-	}
-	return string(value), nil
+	return normalized, nil
 }
 
 // outboundMessage is the channel-neutral payload every sender consumes. A

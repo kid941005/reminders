@@ -16,7 +16,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 )
@@ -198,7 +197,7 @@ func sendBark(ctx context.Context, db *gorm.DB, base string, msg outboundMessage
 	if result.Code != nil && *result.Code != 200 {
 		return sendResult{}, &deliveryError{
 			Code:      "BARK_SEND_FAILED",
-			Message:   "Bark 拒绝了推送，请检查设备 Key 是否正确、Bark App 是否允许通知（返回：" + truncateRunes(result.Message, 80) + "）",
+			Message:   "Bark 拒绝了推送，请检查设备 Key 是否正确、Bark App 是否允许通知（错误码：" + strconv.Itoa(*result.Code) + "）",
 			Permanent: true,
 		}
 	}
@@ -511,9 +510,11 @@ func doJSON(ctx context.Context, method, endpoint, token string, payload, out in
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := outboundHTTPClient.Do(req)
 	if err != nil {
+		if errors.Is(err, errOutboundBlocked) {
+			return &deliveryError{Code: "OUTBOUND_BLOCKED", Message: "通知地址指向本机或内网，已拒绝连接", Permanent: true}
+		}
 		return &deliveryError{Code: "PROVIDER_UNAVAILABLE", Message: "通知服务暂时不可用：" + safeError(err)}
 	}
 	defer resp.Body.Close()

@@ -1,6 +1,7 @@
 package reminder
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -443,5 +444,78 @@ func TestApplySyncEventsSkipsPruneWhenNotTrusted(t *testing.T) {
 	}
 	if reloaded.DeletedAt != nil {
 		t.Fatal("读取失败的一轮把条目删掉了")
+	}
+}
+
+// 同步清单被删除重建后，已导入的条目必须跟着配置迁移到新的清单，
+// 否则列表页永远看不到它们（只更新字段、不更新 list_id 的旧 bug）。
+func TestApplySyncEventsMovesImportedRowsToCurrentList(t *testing.T) {
+	cleanup := testDB(t)
+	defer cleanup()
+
+	const userID = 512
+	now := time.Now().UTC()
+	from, to := now.AddDate(0, 0, -7), now.AddDate(0, 0, 180)
+	due := now.Add(3 * time.Hour)
+	row := Reminder{UserID: userID, ListID: 1, Title: "旧清单里的日程", DueAt: &due, RepeatRule: "none", Calendar: "solar", Version: 1,
+		ExternalSource: ExternalSourceDingTalk, ExternalUID: "move-list-1"}
+	if err := appDB.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	events := []ICalEvent{{UID: "move-list-1", Summary: "旧清单里的日程", Start: due, RepeatRule: "none"}}
+	if _, _, err := applySyncEvents(appDB, CalendarSync{UserID: userID, ListID: 42}, events, from, to, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var reloaded Reminder
+	if err := appDB.Where("external_uid = ?", "move-list-1").First(&reloaded).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ListID != 42 {
+		t.Fatalf("list_id = %d, want 42", reloaded.ListID)
+	}
+}
+
+// 外部日历导入的提醒是只读的：服务端必须拒绝编辑、删除与稍后提醒，只放行
+// 完成/恢复，并在 DTO 上暴露 read_only 供前端隐藏操作入口。
+func TestImportedReminderIsReadOnly(t *testing.T) {
+	cleanup := testDB(t)
+	defer cleanup()
+
+	const userID = 511
+	cfg := CalendarSync{UserID: userID, ListID: 1, RemindBeforeMinutes: 15}
+	due := time.Now().AddDate(0, 0, 2).Truncate(time.Minute)
+	events := []ICalEvent{{UID: "readonly-1", Summary: "只读日程", Start: due, RepeatRule: "none"}}
+	if _, _, err := applySyncEvents(appDB, cfg, events, time.Now().AddDate(0, 0, -7), time.Now().AddDate(0, 0, 180), true); err != nil {
+		t.Fatal(err)
+	}
+
+	var item Reminder
+	if err := appDB.Where("user_id = ? AND external_uid = ?", userID, "readonly-1").First(&item).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	dto, err := getReminder(appDB, userID, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dto.ReadOnly {
+		t.Fatal("imported reminder should be read-only")
+	}
+
+	if _, err := updateReminder(appDB, userID, item.ID, SaveReminderInput{
+		Title: "试图修改", ListID: item.ListID, DueAt: item.DueAt, RepeatRule: "none", Version: item.Version,
+	}); !errors.Is(err, errReadOnlyReminder) {
+		t.Fatalf("update should be rejected, got %v", err)
+	}
+	if err := deleteReminder(appDB, userID, item.ID); !errors.Is(err, errReadOnlyReminder) {
+		t.Fatalf("delete should be rejected, got %v", err)
+	}
+	if _, err := snoozeReminder(appDB, userID, item.ID, time.Now().Add(time.Hour)); !errors.Is(err, errReadOnlyReminder) {
+		t.Fatalf("snooze should be rejected, got %v", err)
+	}
+	if _, err := completeReminder(appDB, userID, item.ID); err != nil {
+		t.Fatalf("complete should be allowed: %v", err)
 	}
 }

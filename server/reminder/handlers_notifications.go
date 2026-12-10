@@ -59,7 +59,7 @@ func handleReadNotification(db *gorm.DB) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		now := time.Now()
+		now := time.Now().UTC()
 		result := db.Model(&Notification{}).Where("id = ? AND user_id = ?", id, currentUserID(c)).Update("read_at", &now)
 		if result.Error != nil {
 			response.ErrorInternal(c, "更新通知失败")
@@ -76,7 +76,7 @@ func handleReadNotification(db *gorm.DB) gin.HandlerFunc {
 
 func handleReadAllNotifications(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		now := time.Now()
+		now := time.Now().UTC()
 		if err := db.Model(&Notification{}).Where("user_id = ? AND read_at IS NULL", currentUserID(c)).Update("read_at", &now).Error; err != nil {
 			response.ErrorInternal(c, "更新通知失败")
 			return
