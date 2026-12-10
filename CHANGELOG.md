@@ -2,6 +2,59 @@
 
 本文件记录“提醒事项”的新功能、问题修复和使用体验变化。
 
+## v0.28.0（2026-12-10）
+
+### 安全：修复审计发现的 P0–P3 问题
+
+按外部可达默认配置做威胁建模，逐项修复后由 CI 全量回归。
+
+**P0（可造成安全事件或部署失败）**
+
+- **通知渠道出站 SSRF**：Bark、短信 Webhook、QQ 消息 API 此前只校验 URL 格式，HTTP 客户端会跟随重定向且不校验解析后的 IP，注册用户可借服务端探测内网与云元数据。现统一经过出站策略：拒绝回环/私网/链路本地/组播/`169.254.169.254`（含 IPv4-mapped IPv6）；先解析全部候选 IP 再直连已验证 IP，防止 DNS rebinding；最多 3 跳且仅同主机，禁止 HTTPS 降级；渠道测试接口不再回显上游响应内容。局域网自建渠道通过 `REMINDER_OUTBOUND_ALLOW_HOSTS` 显式放行。
+- **Docker 数据目录启动失败**：容器内以 `appuser(1000)` 运行，而 bind mount `./data` 在 Linux 由 Docker 创建为 `root:root 0755`，日志初始化失败即退出。新增入口脚本在 root 启动时修正数据目录属主后降权执行；`config.EnsureDataDirs` 建目录并做写探测，失败时返回具体路径与原因，不再静默退出。
+
+**P1（高危）**
+
+- **外部日历导入只读语义落地**：导入的提醒新增 `read_only` 标记，后端拒绝编辑、删除与稍后提醒（409），前端显示「只读」并隐藏入口，仅允许完成/恢复，与 README 的单向同步说明一致。
+- **找回密码时序与爆破防护**：不再返回 `user_id`；账号不存在或已锁定时也执行等价 bcrypt 计算；连续 5 次错误锁定 15 分钟；淘汰 sha256/md5 预哈希答案兼容路径；重置密码同时吊销 API Key。
+- **数据加密密钥生命周期**：新增独立 `data_key` 与 `v2:<keyid>:<payload>` 密文信封；启动时校验密钥标识，历史密文（jwt_secret 派生）自动迁移重加密；密钥标识不一致时拒绝启动并提示恢复原 `REMINDER_DATA_KEY`，避免历史密文永久不可解。
+
+**P2（中危）**
+
+- **/api/health 脱敏**：不再回显数据库错误、scheduler 错误文本与内部路径，只保留状态、耗时与任务计数，排障看服务端日志。
+- **上传读超时**：`ReadTimeout` 由 15s 调整为 5 分钟，避免慢速上行时 20MiB 合法上传被掐断；体积仍由 `MaxBytesReader` 限制。
+- **浏览器安全头**：新增每请求 nonce 的 CSP（内联启动脚本注入 nonce，不使用 `unsafe-inline`）及 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`。
+- **API Key 存储**：改为 `sha256:` 摘要 + `api_key_hint`，完整 Key 只在生成时显示；历史明文 Key 启动时迁移、首次使用时就地升级；管理员重置密码改为随机生成并打印一次。
+- **投递记录保留与重复提醒竞态**：新增每日清理（30 天前已结束投递、90 天前已读通知、365 天前未读通知）；发送成功后续排重复提醒前重读提醒并校验 version/due/completed/deleted，避免已取消的提醒被陈旧快照复活。
+- **认证死分支清理**：删除无人使用的 cookie 认证兜底，仅接受 `Authorization: Bearer`。
+
+**P3（低危与一致性）**
+
+- 迁移版本号强制唯一，重复版本直接报错，避免后续迁移被静默跳过。
+- 删除时间、通知已读时间、渠道验证时间等统一写 UTC。
+- CalDAV 专用清单删除重建后，旧导入行在同步时归位到当前清单。
+- 赞赏接口按用户 1 分钟冷却，超限返回 429。
+
+### 前端与工程化
+
+- 升级 vite 8、vue-tsc 3、vue 3.5.47、axios 1.22，`npm audit` 清零；CI 增加 `npm test`、`npm run build` 与 `npm audit --audit-level=high`。
+- 新增前端工具函数单元测试（超时封装、存储键前缀），后端新增出站策略、加密迁移、保留策略、只读导入、API Key 迁移等测试。
+- 文档同步：环境变量表补充 `REMINDER_OUTBOUND_ALLOW_HOSTS`，说明数据目录属主、API Key 摘要存储与数据加密密钥的长期保留要求。
+
+### 升级说明
+
+- 首次启动会自动生成数据库级 `data_key` 并把旧密文升级为 v2 信封；若已设置 `REMINDER_DATA_KEY`，发布后必须继续保留同一值，否则服务会拒绝启动（这是有意的保护）。
+- 历史明文 API Key 会在启动后自动迁移为摘要；升级后 `/api/auth/me` 只返回 `api_key_hint`，完整 Key 需重新生成。
+- 由外部日历导入的提醒升级后变为只读，只能标记完成或恢复；如需本地编辑，请在源日历中修改后等待同步。
+- 使用局域网自建 Bark/Webhook 的部署需配置 `REMINDER_OUTBOUND_ALLOW_HOSTS`，否则出站请求会被拒绝。
+- `/api/health` 的 `database` 字段由错误详情改为 `{ok, latency_ms}`，`scheduler` 字段只保留 `name/runs/last_run/last_duration`；依赖旧字段的监控需同步调整。
+
+### 验证
+
+- `gofmt`、`go build ./...`、`go vet ./...` 通过；新增与相关单测全部通过。
+- 全量 `go test ./...` 仅剩本机沙箱禁止回环 TCP 的既有环境失败，CI Linux 后端测试全绿。
+- 前端 `npm test` 5 个用例通过，`npm run build` 通过，`npm audit` 为 0 漏洞。
+
 ## v0.27.0（2026-11-26）
 
 ### 架构：按优先级修复十二项耦合断点，完善配置与接口契约
