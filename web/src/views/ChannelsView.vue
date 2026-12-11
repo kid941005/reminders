@@ -77,6 +77,34 @@
           </div>
         </div>
 
+        <div v-else-if="channel.channel === 'webpush'" class="mt-4 sm:mt-5">
+          <div class="rounded-2xl border border-border bg-muted/45 px-4 py-3">
+            <div class="flex items-center justify-between">
+              <p class="text-2xs font-bold uppercase tracking-wider text-muted-foreground">已启用 {{ channel.bindings?.length || 0 }} 个浏览器</p>
+              <span class="h-2.5 w-2.5 rounded-full" :class="channel.configured && channel.status === 'active' ? 'bg-emerald-500' : 'bg-amber-500'"></span>
+            </div>
+            <ul v-if="channel.bindings?.length" class="mt-2 space-y-2">
+              <li v-for="binding in channel.bindings" :key="binding.id" class="flex items-center justify-between gap-3">
+                <span class="min-w-0 truncate text-sm font-bold">{{ binding.target_masked }}</span>
+                <button class="shrink-0 text-xs font-bold text-rose-500 disabled:opacity-40" :disabled="busy === `webpush-${binding.id}`" @click="removeBinding(channel, binding)">{{ busy === `webpush-${binding.id}` ? '移除中…' : '移除' }}</button>
+              </li>
+            </ul>
+            <p v-else class="mt-2 text-xs leading-5 text-muted-foreground">还没有浏览器启用推送。</p>
+          </div>
+          <div class="mt-3 flex gap-2">
+            <button class="channel-button primary" :disabled="busy === 'webpush-enable' || !channel.configured || !pushSupported || !pushSecure" @click="enableBrowserPush(channel)">
+              {{ busy === 'webpush-enable' ? '启用中…' : channel.bound ? '添加当前浏览器' : '在此浏览器启用推送' }}
+            </button>
+            <button v-if="channel.bound" class="channel-button" :disabled="busy === 'test-' + channel.channel || !channel.configured" @click="test(channel)">
+              {{ busy === 'test-' + channel.channel ? '发送中…' : '发送测试' }}
+            </button>
+          </div>
+          <p v-if="!pushSupported" class="mt-2 text-2xs leading-4 text-amber-600 dark:text-amber-300">当前浏览器不支持 Web Push，请使用较新版本的 Chrome、Edge、Safari 或 Firefox。</p>
+          <p v-else-if="!pushSecure" class="mt-2 text-2xs leading-4 text-amber-600 dark:text-amber-300">浏览器推送要求 HTTPS 或 localhost；通过局域网 IP 访问时无法启用。</p>
+          <p v-else-if="pushPermission === 'denied'" class="mt-2 text-2xs leading-4 text-rose-500">通知权限已被拒绝，请在浏览器站点设置中允许通知后刷新页面。</p>
+          <p class="mt-2 text-2xs leading-4 text-muted-foreground">页面关闭后仍可收到系统通知；iPhone/iPad 需先把本站“添加到主屏幕”再启用。</p>
+        </div>
+
         <div v-else-if="channel.bound" class="mt-4 sm:mt-5">
           <div class="flex items-center justify-between rounded-2xl border border-border bg-muted/45 px-4 py-3">
             <div>
@@ -215,9 +243,10 @@ import { useAuthStore } from '../stores/auth'
 import Toast from '../components/Toast.vue'
 import PageHeader from '../components/PageHeader.vue'
 import {
-  bindChannel, createQQBindCode, getChannelStatuses, getNotificationBrand, saveFeishuProvider, saveNotificationBrand, saveProvider, testChannel, toggleChannel, unbindChannel, unbindChannelTarget,
+  bindChannel, createQQBindCode, getChannelStatuses, getNotificationBrand, getWebPushPublicKey, saveFeishuProvider, saveNotificationBrand, saveProvider, testChannel, toggleChannel, unbindChannel, unbindChannelTarget,
   type ChannelBindingItem, type ChannelStatus, type ReminderChannel
 } from '../api/reminder'
+import { enableWebPush, webPushSecure, webPushSupported } from '../services/webpush'
 
 const channels = ref<(ChannelStatus & { last_error_code?: string })[]>([])
 const targets = reactive<Record<string, string>>({})
@@ -237,6 +266,10 @@ const providerConfig = reactive({
   qq: { app_id: '', app_secret: '', bot_link: '', api_base: '' },
 })
 const busy = ref('')
+// 浏览器推送能力与权限状态：模板据此给出可操作的提示，而不是点了才报错。
+const pushSupported = webPushSupported()
+const pushSecure = webPushSecure()
+const pushPermission = ref<NotificationPermission | ''>('')
 const loading = ref(true)
 const loadError = ref('')
 const toast = reactive<{ message: string; type: 'success' | 'error' }>({ message: '', type: 'success' })
@@ -292,9 +325,23 @@ async function removeBinding(channel: ChannelStatus, binding: ChannelBindingItem
   try {
     await unbindChannelTarget(channel.channel, binding.id)
     await load()
-    show('接收邮箱已删除')
+    show(channel.channel === 'webpush' ? '浏览器已移除' : '接收邮箱已删除')
   } catch (err: any) { show(err.response?.data?.message || '删除失败', 'error') }
   finally { busy.value = '' }
+}
+async function enableBrowserPush(channel: ChannelStatus) {
+  busy.value = 'webpush-enable'
+  try {
+    const res = await getWebPushPublicKey()
+    const publicKey = res.data?.data?.public_key || ''
+    const subscription = await enableWebPush(publicKey)
+    await bindChannel('webpush', JSON.stringify(subscription))
+    if (pushSupported) pushPermission.value = Notification.permission
+    await load()
+    show('已在此浏览器启用推送')
+  } catch (err: any) {
+    show(err.response?.data?.message || err.message || '启用浏览器推送失败', 'error')
+  } finally { busy.value = '' }
 }
 async function configureFeishu() {
   busy.value = 'feishu-config'
@@ -413,11 +460,17 @@ function icon(channel: ReminderChannel) {
 	    qq: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M8 9c0-4 1.8-6 4-6s4 2 4 6c0 1.5.5 3 1.5 4.5.8 1.2 1.2 2.4.5 3.5-.4.6-1 .8-1.8.7-.7 2-2.2 3.3-4.2 3.3s-3.5-1.3-4.2-3.3c-.8.1-1.4-.1-1.8-.7-.7-1.1-.3-2.3.5-3.5C7.5 12 8 10.5 8 9Z" stroke-width="1.7"/></svg>',
 	    dingtalk: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M5 5h14v10H9l-4 4V5Z" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 9h8M8 12h5" stroke-width="1.8" stroke-linecap="round"/></svg>',
 	    bark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="7" y="3" width="10" height="18" rx="2.5" stroke-width="1.8"/><path d="M11 18h2" stroke-width="1.8" stroke-linecap="round"/><path d="M12 7v5M12 7l2 2M12 9.5 10 7.5" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+	    webpush: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="5" width="18" height="13" rx="2.5" stroke-width="1.8"/><path d="M8 21h8M12 18v3" stroke-width="1.8" stroke-linecap="round"/><path d="M12 7v4M12 7l2 2M12 9 10 7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   }
   return icons[channel] || icons.inapp
 }
 let qqRefreshTimer: number | undefined
-onMounted(async () => { await load(); await loadBrand(); qqRefreshTimer = window.setInterval(() => { if (qqBindCode.value) load(true) }, 3000) })
+onMounted(async () => {
+  if (pushSupported) pushPermission.value = Notification.permission
+  await load()
+  await loadBrand()
+  qqRefreshTimer = window.setInterval(() => { if (qqBindCode.value) load(true) }, 3000)
+})
 onBeforeUnmount(() => { if (qqRefreshTimer) window.clearInterval(qqRefreshTimer) })
 </script>
 

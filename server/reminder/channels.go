@@ -210,8 +210,10 @@ func handleBindChannel(db *gorm.DB) gin.HandlerFunc {
 				target = string(payload)
 			}
 		}
-		// Email allows several receiving mailboxes per user; every other
-		// channel keeps the single-binding replace semantics below.
+		// Email and browser push allow several targets per user (multiple
+		// mailboxes / browsers); every other channel keeps the single-binding
+		// replace semantics below.
+		multiTarget := channel == ChannelEmail || channel == ChannelWebPush
 		if channel == ChannelEmail {
 			duplicate, err := emailTargetExists(db, currentUserID(c), target)
 			if err != nil {
@@ -220,6 +222,22 @@ func handleBindChannel(db *gorm.DB) gin.HandlerFunc {
 			}
 			if duplicate {
 				response.ErrorBadRequest(c, "该邮箱已绑定过")
+				return
+			}
+		}
+		if channel == ChannelWebPush {
+			sub, parseErr := parseWebPushSubscription(target)
+			if parseErr != nil {
+				response.ErrorBadRequest(c, parseErr.Error())
+				return
+			}
+			duplicate, err := webPushTargetExists(db, currentUserID(c), sub.Endpoint)
+			if err != nil {
+				response.ErrorInternal(c, "读取已有绑定失败")
+				return
+			}
+			if duplicate {
+				response.ErrorBadRequest(c, "该浏览器已启用过推送")
 				return
 			}
 		}
@@ -234,7 +252,7 @@ func handleBindChannel(db *gorm.DB) gin.HandlerFunc {
 			TargetMasked: maskTarget(channel, target), Status: "active", VerifiedAt: &now,
 		}
 		var saveErr error
-		if channel == ChannelEmail {
+		if multiTarget {
 			saveErr = db.Create(&binding).Error
 		} else {
 			saveErr = db.Where("user_id = ? AND channel = ?", binding.UserID, channel).
@@ -391,6 +409,7 @@ func channelStatuses(db *gorm.DB, userID uint) []ChannelStatus {
 		{Channel: ChannelQQ, Label: "QQ 机器人", Configured: qqConfigured(db), Description: "通过 QQ 机器人主动单聊提醒"},
 		{Channel: ChannelDingTalk, Label: "钉钉群机器人", Configured: true, Description: "个人群自定义机器人，支持关键词或加签，无需创建钉钉应用"},
 		{Channel: ChannelBark, Label: "Bark", Configured: true, Description: "推送到 iPhone 的 Bark 客户端，支持官方服务与自建服务器"},
+		webPushChannelStatus(db),
 	}
 	for i := range defs {
 		if defs[i].Channel == ChannelQQ {
@@ -417,9 +436,9 @@ func channelStatuses(db *gorm.DB, userID uint) []ChannelStatus {
 				break
 			}
 		}
-		// Only email surfaces each target individually so the UI can add or
-		// remove addresses one by one.
-		if defs[i].Channel == ChannelEmail {
+		// Email and browser push surface each target individually so the UI can
+		// add or remove addresses / devices one by one.
+		if defs[i].Channel == ChannelEmail || defs[i].Channel == ChannelWebPush {
 			for _, binding := range list {
 				defs[i].Bindings = append(defs[i].Bindings, ChannelBindingItem{
 					ID: binding.ID, TargetMasked: binding.TargetMasked, Status: binding.Status,
@@ -456,6 +475,16 @@ func normalizeTarget(channel, raw string) (string, error) {
 		return normalizeDingTalkWebhook(target)
 	case ChannelBark:
 		return normalizeBarkURL(target)
+	case ChannelWebPush:
+		sub, err := parseWebPushSubscription(target)
+		if err != nil {
+			return "", err
+		}
+		encoded, err := json.Marshal(sub)
+		if err != nil {
+			return "", errors.New("浏览器推送订阅信息格式无效")
+		}
+		return string(encoded), nil
 	default:
 		return "", errors.New("不支持的通知渠道")
 	}
@@ -481,6 +510,8 @@ func maskTarget(channel, target string) string {
 		}
 	case ChannelDingTalk:
 		return "钉钉机器人 Webhook（已加密）"
+	case ChannelWebPush:
+		return maskWebPushTarget(target)
 	case ChannelBark:
 		// 只露服务器与设备 key 的尾部，方便用户分辨是哪台设备，不泄漏完整 key。
 		endpoint, err := url.Parse(target)
@@ -642,7 +673,7 @@ func deliverMessage(ctx context.Context, db *gorm.DB, channel string, userID uin
 	// Email resolves its (possibly multiple) recipients inside the switch;
 	// every other channel still delivers to exactly one bound target.
 	var target string
-	if channel != ChannelEmail {
+	if channel != ChannelEmail && channel != ChannelWebPush {
 		var binding ChannelBinding
 		if err := db.Where("user_id = ? AND channel = ? AND status = ?", userID, channel, "active").First(&binding).Error; err != nil {
 			return sendResult{}, &deliveryError{Code: "CHANNEL_NOT_BOUND", Message: "该通知渠道尚未绑定或已停用", Permanent: true}
@@ -673,6 +704,8 @@ func deliverMessage(ctx context.Context, db *gorm.DB, channel string, userID uin
 		return sendDingTalk(ctx, db, target, msg)
 	case ChannelBark:
 		return sendBark(ctx, db, target, msg)
+	case ChannelWebPush:
+		return sendWebPush(ctx, db, userID, msg)
 	default:
 		return sendResult{}, &deliveryError{Code: "CHANNEL_UNSUPPORTED", Message: "不支持的通知渠道", Permanent: true}
 	}

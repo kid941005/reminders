@@ -23,7 +23,7 @@
 
 - **一个二进制，零外部依赖**：Go 后端内嵌 Vue 前端，一个进程、一个 `8906` 端口即可运行；数据全部保存在本地 SQLite（WAL），不需要 MySQL、Redis 或消息队列。
 - **提醒真的会到**：提醒先落库为投递任务，调度器幂等领取，失败按类型退避并最多重试三次，重启不丢任务。
-- **渠道覆盖日常所需**：站内、邮件、短信、飞书、QQ、钉钉、Bark 七种通知方式，按提醒自由勾选。
+- **渠道覆盖日常所需**：站内、邮件、短信、飞书、QQ、钉钉、Bark、浏览器推送八种通知方式，按提醒自由勾选。
 - **和自己已有的工具打通**：ICS 日历订阅、钉钉日程 CalDAV 导入、Apple 提醒事项单向推送、和风天气早晚播报。
 - **为长期自托管而设计**：MIT 许可、匿名统计默认关闭、加密保存渠道凭据、数据目录可整包备份与迁移。
 
@@ -90,7 +90,7 @@ host 模式不再做端口映射，容器直接监听宿主机上的 `PORT`（�
 ### 镜像与版本
 
 - 镜像发布在 GitHub Container Registry：`ghcr.io/kid941005/reminders`，目前只构建 `linux/amd64`。
-- 可用标签：`latest`、`0.28.0`。生产环境建议固定到具体补丁版本（如 `0.28.0`），升级前先看 CHANGELOG。
+- 可用标签：`latest`、`0.29.0`。生产环境建议固定到具体补丁版本（如 `0.29.0`），升级前先看 CHANGELOG。
 - **首次发布后 GHCR 包默认是私有的**：需要到仓库 → **Packages** → `reminders` → **Package settings** 把可见性改为 **Public**，匿名用户才能直接拉取；私有状态下需先 `docker login ghcr.io`。
 - 若仓库配置了 Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`，打 tag 时会同步推送到 Docker Hub 的 `<命名空间>/reminders`（`0.x.y`、`latest`）。
 - 数据卷必须挂载到容器内 `/app/data`（数据库、上传文件、日志都在这里），删除容器不会丢数据。
@@ -118,6 +118,7 @@ host 模式不再做端口映射，容器直接监听宿主机上的 `PORT`（�
 - **QQ 机器人**：主动单聊，通过绑定码完成账号关联。
 - **钉钉群自定义机器人**：支持「自定义关键词」与「加签」两种安全设置。
 - **Bark（iOS）**：支持官方服务与自建服务器，推送归档到 Bark 历史。
+- **浏览器推送（Web Push）**：页面关闭后仍由系统通知栏提醒；同一账号可启用多台设备，需 HTTPS 或 localhost。
 
 渠道接收目标与密钥在数据库中使用 AES-GCM 加密，接口只返回脱敏值（如 `de***@example.com`）。
 
@@ -218,6 +219,15 @@ REMINDER_DATA_KEY
 
 只填到设备 Key 为止，不要带查询参数或子路径。设备 Key 加密保存，页面只显示主机名与 Key 末四位。
 
+### 浏览器推送（Web Push）
+
+在「通知方式 → 浏览器推送」点击「在此浏览器启用推送」，按浏览器提示允许通知即可。同一账号可登记多台设备或浏览器，并逐条移除；提醒到点后即使页面已经关闭，系统通知栏仍会显示。
+
+- 需要 HTTPS 或 localhost。通过 `http://局域网IP:8906` 打开时浏览器不会注册 Service Worker，无法启用。
+- iPhone / iPad 需先在 Safari 中「添加到主屏幕」，再从主屏幕图标打开并启用（iOS 16.4 及以上）。
+- 推送由服务端自动生成的 VAPID 密钥签名；密钥保存在数据库中，跟随数据目录一起备份。如需指定联系邮箱，可设置环境变量 `REMINDER_VAPID_SUBJECT`（默认 `mailto:admin@example.com`）。
+- 兼容 Chrome、Edge、Firefox 与 Safari 16+；无痕模式、系统关闭通知或浏览器禁用通知时收不到。
+
 ## API 与自动化
 
 所有接口返回统一信封 `{ code, message, data }`，`code` 为 `0` 表示成功。
@@ -317,6 +327,7 @@ docker compose --profile mcp up -d
 | `FEISHU_*`、`QQ_BOT_*` | 飞书与 QQ 机器人 |
 | `QWEATHER_API_HOST`、`QWEATHER_API_KEY` | 和风天气（也可在管理员设置页填写） |
 | `REMINDER_DATA_KEY` | 可选的数据加密密钥；设置后必须长期保留，留空则使用数据库自动生成的密钥 |
+| `REMINDER_VAPID_SUBJECT` | 可选，浏览器推送的 VAPID 联系地址，格式为 `mailto:` 或 `https://`，默认 `mailto:admin@example.com` |
 | `REMINDER_OUTBOUND_ALLOW_HOSTS` | 可选，逗号分隔的主机/IP/CIDR 白名单。默认禁止通知渠道访问本机与内网（防 SSRF）；只有确实要推送到局域网自建 Bark、短信网关时才填写 |
 
 > 通过 Docker Compose 部署时，只有运行参数默认写入 `docker-compose.yml`；通知渠道、Apple 提醒事项/CalDAV、站点设置等请用 Web UI 配置。以二进制直接运行或 `make dev` 时，环境变量仍可用于渠道凭证等集成配置。
@@ -342,7 +353,7 @@ docker compose up -d
 或用固定版本：
 
 ```bash
-docker pull ghcr.io/kid941005/reminders:0.28.0
+docker pull ghcr.io/kid941005/reminders:0.29.0
 # 修改 compose 中的 image 后
 docker compose up -d
 ```
@@ -419,7 +430,7 @@ make package PACKAGE_TARGET=docker
       SQLite WAL + 本地文件日志
               │
               ▼
-站内 / 邮件 / 短信 / 飞书 / QQ / 钉钉 / Bark
+站内 / 邮件 / 短信 / 飞书 / QQ / 钉钉 / Bark / 浏览器推送
 ```
 
 | 目录 | 职责 |

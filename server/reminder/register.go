@@ -134,6 +134,16 @@ func init() {
 		Internal: true, Group: "internal", Label: "数据加密密钥标识",
 		Description: "用于在启动时检测密钥与历史密文是否匹配",
 	})
+	sysconfig.RegisterConfig(sysconfig.ConfigDef{
+		Key: "webpush_vapid_private", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeString,
+		Internal: true, Group: "internal", Label: "Web Push VAPID 私钥",
+		Description: "首次启动自动生成，用于向浏览器推送服务签名（不通过任何 API 暴露）",
+	})
+	sysconfig.RegisterConfig(sysconfig.ConfigDef{
+		Key: "webpush_vapid_public", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeString,
+		Internal: true, Group: "internal", Label: "Web Push VAPID 公钥",
+		Description: "下发给浏览器用于创建推送订阅",
+	})
 
 	// 删除账号时一并清理本应用的数据（框架不知道这些表）。
 	apps.RegisterUserDataCleanup(purgeUserData)
@@ -152,7 +162,13 @@ func init() {
 			appDB = db
 			// 在调度器启动前完成密钥校验与历史密文升级，避免第一轮任务
 			// 读到尚未迁移的旧密文。
-			return InitializeEncryption(db)
+			if err := InitializeEncryption(db); err != nil {
+				return err
+			}
+			// 预生成 VAPID 密钥：订阅接口与发送路径都依赖它，放在启动期
+			// 生成可以让配置错误在启动时就暴露，而不是等用户点启用时。
+			_, _, err := webPushVAPIDKeys(db)
+			return err
 		},
 	})
 

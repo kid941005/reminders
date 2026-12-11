@@ -46,6 +46,7 @@ GET /api/reminder/weather
 GET /api/reminder/weather/locations
 GET /api/reminder/weather/preview
 GET /api/reminder/weather/query
+GET /api/reminder/webpush/public-key
 GET /api/runtime-config
 GET /api/security/questions
 GET /api/users

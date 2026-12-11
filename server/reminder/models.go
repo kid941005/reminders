@@ -10,11 +10,12 @@ const (
 	ChannelQQ       = "qq"
 	ChannelDingTalk = "dingtalk"
 	ChannelBark     = "bark"
+	ChannelWebPush  = "webpush"
 )
 
 var supportedChannels = map[string]bool{
 	ChannelInApp: true, ChannelEmail: true, ChannelSMS: true,
-	ChannelFeishu: true, ChannelQQ: true, ChannelDingTalk: true, ChannelBark: true,
+	ChannelFeishu: true, ChannelQQ: true, ChannelDingTalk: true, ChannelBark: true, ChannelWebPush: true,
 }
 
 type List struct {

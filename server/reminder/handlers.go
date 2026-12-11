@@ -82,6 +82,7 @@ func setupAuthRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	group.GET("/channels", handleChannelStatuses(db))
 	group.GET("/lunar", handleLunarCalendar(db))
 	group.GET("/lunar/convert", handleLunarConvert(db))
+	group.GET("/webpush/public-key", handleWebPushPublicKey(db))
 	group.PUT("/channels/:channel", handleBindChannel(db))
 	group.PATCH("/channels/:channel", handleToggleChannel(db))
 	group.DELETE("/channels/:channel", handleUnbindChannel(db))

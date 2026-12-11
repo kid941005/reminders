@@ -1,6 +1,6 @@
 import request from './request'
 
-export type ReminderChannel = 'inapp' | 'email' | 'sms' | 'feishu' | 'qq' | 'dingtalk' | 'bark'
+export type ReminderChannel = 'inapp' | 'email' | 'sms' | 'feishu' | 'qq' | 'dingtalk' | 'bark' | 'webpush'
 
 export interface ReminderList {
   id: number
@@ -170,6 +170,8 @@ export const unbindChannelTarget = (channel: ReminderChannel, id: number) =>
   request.delete(`/api/reminder/channels/${channel}/bindings/${id}`)
 export const testChannel = (channel: ReminderChannel) =>
   request.post(`/api/reminder/channels/${channel}/test`)
+// 浏览器推送：公钥用于创建 PushSubscription。
+export const getWebPushPublicKey = () => request.get('/api/reminder/webpush/public-key')
 export const getProviderStatuses = () => request.get('/api/reminder/admin/providers')
 export const getNotificationBrand = () => request.get('/api/reminder/admin/notification-brand')
 export const saveNotificationBrand = (name: string) => request.put('/api/reminder/admin/notification-brand', { name })
