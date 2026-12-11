@@ -360,6 +360,8 @@ docker compose up -d
 
 > 数据库迁移只升不降。跨版本升级前请先备份整个数据目录；降级镜像不会自动回滚数据库结构。
 
+> **v0.28.0 / v0.29.0 镜像存在启动缺陷**：入口脚本降权时把 `-data-dir` 等运行参数当成了可执行文件，容器启动即报 `su-exec: -data-dir: No such file or directory` 并退出。该问题已在 **v0.29.1** 修复；仍在使用这两个版本时执行 `docker compose pull && docker compose up -d` 升级即可，compose 文件、数据目录与已有配置都无需改动。
+
 ### 备份与恢复
 
 - 备份：停止容器后复制整个 `<data-dir>`，确保 WAL 已合并；或用 `sqlite3 reminder.db ".backup ..."` 做一致性快照。
@@ -462,6 +464,9 @@ make package PACKAGE_TARGET=docker
 
 **界面变成实色、没有玻璃效果？**
 v0.24.1 起玻璃效果改为应用内开关，不再跟随系统「透明效果」。请在「偏好设置 → 液态玻璃效果」中开启；如果浏览器不支持 `backdrop-filter` 或设备为触摸模式，会自动使用实色回退。
+
+**容器启动即退出，日志提示 `su-exec: -data-dir: No such file or directory`？**
+这是 v0.28.0、v0.29.0 镜像入口脚本的缺陷：容器只传运行参数时被 `su-exec` 当成了可执行文件。升级到 v0.29.1 及以上即可，无需修改 compose 或数据目录。
 
 **镜像拉取提示无权限 / 403？**
 GHCR 包首次发布默认私有，请按「快速开始」的说明把包可见性改为 Public，或先 `docker login ghcr.io`。

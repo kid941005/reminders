@@ -8,7 +8,8 @@
 
 - 修复 v0.28.0 引入的入口脚本缺陷：容器 CMD / compose `command` 只传运行参数（`-data-dir`、`-web-dir`），入口脚本降权时直接把这些参数交给 `su-exec`，而它要求第一个参数是可执行文件，导致容器启动即报 `su-exec: -data-dir: No such file or directory` 并退出。
 - 现在参数以 `-` 开头时自动补上 `/app/reminder`；显式指定命令（如 `sh`）的行为不变。
-- 影响范围：v0.28.0、v0.29.0 的官方镜像与 Compose 部署。升级到本版本即可，数据目录与已有配置无需处理。
+- 影响范围：v0.28.0、v0.29.0 的官方镜像与 Compose 部署。升级到本版本即可（`docker compose pull && docker compose up -d`），compose 文件、数据目录与已有配置无需处理。
+- 验证：本版本镜像以默认 CMD 和 Compose 的 `command` 两种方式启动均正常，健康检查 200，`/api/version` 返回 `v0.29.1`，`/app/data` 属主为 1000。
 
 ## v0.29.0（2026-12-11）
 
